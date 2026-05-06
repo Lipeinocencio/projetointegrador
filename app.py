@@ -9,7 +9,7 @@ app.secret_key = 'chave_secreta_caroli_excursoes'
 
 # --- CREDENCIAL DO MERCADO PAGO ---
 # Substitua pelo seu Access Token real do Mercado Pago (Painel de Desenvolvedor)
-sdk = mercadopago.SDK("TEST-8495166299834468-050315-a7db2e0a241b714fec649c2889218d6e-1798363765")
+sdk = mercadopago.SDK("APP_USR-4508380654619786-050619-e6b70695379fd4e5cdd4ded2c2614463-3384502064")
 
 DB_NAME = 'sistema.db'
 UPLOAD_FOLDER = 'static/uploads'
