@@ -153,18 +153,55 @@ def dashboard():
 
 @app.route('/comprar/<int:id_viagem>')
 def comprar(id_viagem):
-    if 'usuario_id' not in session:
-        return redirect('/login')
-
-    uid = session['usuario_id']
-
-    conn = sqlite3.connect('excursoes.db')
+    if 'usuario_id' not in session: return redirect('/login')
+    
+    conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
-    cursor.execute("INSERT INTO reservas (id_usuario, id_viagem) VALUES (?, ?)", (uid, id_viagem))
+    
+    # 1. Busca os dados da excursão no banco
+    viagem = cursor.execute("SELECT * FROM viagens WHERE id = ?", (id_viagem,)).fetchone()
+    
+    # 2. Registra a reserva no seu sistema
+    cursor.execute("INSERT INTO reservas (id_usuario, id_viagem) VALUES (?, ?)", (session['usuario_id'], id_viagem))
     conn.commit()
     conn.close()
 
-    return "<h1>Reserva Confirmada!</h1><a href='/dashboard'>Voltar ao Dashboard</a>"
+    # 3. Cria a cobrança no Mercado Pago
+    preference_data = {
+        "items": [
+            {
+                "title": viagem[1], # Nome do destino
+                "quantity": 1,
+                "currency_id": "BRL",
+                "unit_price": float(viagem[4]) # Preço dinâmico da viagem
+            }
+        ],
+        "back_urls": {
+            "success": request.host_url + "sucesso",
+            "failure": request.host_url + "falha",
+            "pending": request.host_url + "pendente"
+        },
+        "auto_return": "approved"
+    }
+
+    preference_response = sdk.preference().create(preference_data)
+    preference = preference_response["response"]
+    
+    # 4. Redireciona o cliente para a tela de pagamento segura
+    return redirect(preference["init_point"])
+
+# --- ROTAS DE RETORNO DO PAGAMENTO ---
+@app.route('/sucesso')
+def sucesso():
+    return "<h1>Pagamento Aprovado! 🎉</h1><p>Sua vaga está garantida na excursão.</p><br><a href='/dashboard'>Voltar ao Painel</a>"
+
+@app.route('/falha')
+def falha():
+    return "<h1>Pagamento Recusado ❌</h1><p>Houve um problema com a sua transação. Tente novamente.</p><br><a href='/dashboard'>Voltar ao Painel</a>"
+
+@app.route('/pendente')
+def pendente():
+    return "<h1>Pagamento Pendente ⏳</h1><p>Estamos aguardando a compensação do seu Pix ou Boleto.</p><br><a href='/dashboard'>Voltar ao Painel</a>"
 
 
 @app.route('/logout')
