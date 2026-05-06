@@ -1,133 +1,200 @@
-from flask import Flask, render_template, request, redirect, session
+import os
 import sqlite3
 import mercadopago
-
-# Credencial do Mercado Pago (Pegue o seu "Access Token" no painel de desenvolvedor do MP)
-sdk = mercadopago.SDK("APP_USR-SEU-ACCESS-TOKEN-AQUI")
+from flask import Flask, render_template, request, redirect, session
+from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
-# Chave de segurança para as sessões de login
 app.secret_key = 'chave_secreta_caroli_excursoes'
 
+# --- CREDENCIAL DO MERCADO PAGO ---
+# Substitua pelo seu Access Token real do Mercado Pago (Painel de Desenvolvedor)
+sdk = mercadopago.SDK("TEST-8495166299834468-050315-a7db2e0a241b714fec649c2889218d6e-1798363765")
 
-# --- 1. CONFIGURAÇÃO DO BANCO DE DADOS ---
+DB_NAME = 'sistema.db'
+UPLOAD_FOLDER = 'static/uploads'
+app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+def salvar_imagem(file_obj):
+    if file_obj and file_obj.filename != '':
+        nome = secure_filename(file_obj.filename)
+        file_obj.save(os.path.join(app.config['UPLOAD_FOLDER'], nome))
+        return nome
+    return None
+
 def inicializar_banco():
-    conn = sqlite3.connect('excursoes.db')
+    conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
 
-    # Tabela de Viagens (Onde o dono cadastra)
-    cursor.execute('''
-    CREATE TABLE IF NOT EXISTS viagens (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        destino TEXT NOT NULL,
-        data TEXT NOT NULL,
-        vagas_totais INTEGER,
-        preco REAL
-    )
-    ''')
+    # Tabelas do Sistema
+    cursor.execute('''CREATE TABLE IF NOT EXISTS viagens (id INTEGER PRIMARY KEY AUTOINCREMENT, destino TEXT NOT NULL, data TEXT NOT NULL, vagas_totais INTEGER, preco REAL, imagem TEXT)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS usuarios (id INTEGER PRIMARY KEY AUTOINCREMENT, nome TEXT NOT NULL, email TEXT NOT NULL UNIQUE, senha TEXT NOT NULL, cpf TEXT NOT NULL, telefone TEXT NOT NULL)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS reservas (id INTEGER PRIMARY KEY AUTOINCREMENT, id_usuario INTEGER, id_viagem INTEGER, data_reserva TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (id_usuario) REFERENCES usuarios(id), FOREIGN KEY (id_viagem) REFERENCES viagens(id))''')
 
-    # Tabela de Usuários (Com os novos campos CPF e Telefone)
+    # Novas Tabelas do CMS
     cursor.execute('''
-    CREATE TABLE IF NOT EXISTS usuarios (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        nome TEXT NOT NULL,
-        email TEXT NOT NULL UNIQUE,
-        senha TEXT NOT NULL,
-        cpf TEXT NOT NULL,
-        telefone TEXT NOT NULL
-    )
-    ''')
+    CREATE TABLE IF NOT EXISTS configuracoes (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        nome_agencia TEXT, logo TEXT,
+        banner1_img TEXT, banner1_link TEXT,
+        banner2_img TEXT, banner2_link TEXT,
+        passo1_tit TEXT, passo1_desc TEXT
+    )''')
+    
+    cursor.execute('''CREATE TABLE IF NOT EXISTS depoimentos (id INTEGER PRIMARY KEY AUTOINCREMENT, nome TEXT, nota INTEGER, texto TEXT)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS faqs (id INTEGER PRIMARY KEY AUTOINCREMENT, pergunta TEXT, resposta TEXT)''')
 
-    # Tabela de Reservas (A união entre Cliente e Viagem)
-    cursor.execute('''
-    CREATE TABLE IF NOT EXISTS reservas (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        id_usuario INTEGER,
-        id_viagem INTEGER,
-        data_reserva TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (id_usuario) REFERENCES usuarios(id),
-        FOREIGN KEY (id_viagem) REFERENCES viagens(id)
-    )
-    ''')
+    cursor.execute("SELECT id FROM configuracoes WHERE id=1")
+    if not cursor.fetchone():
+        cursor.execute("INSERT INTO configuracoes (id, nome_agencia, banner1_link, banner2_link, passo1_tit, passo1_desc) VALUES (1, 'PI Excursões', '#', '#', 'Escolha e Compre', 'Selecione o evento desejado e pague com segurança.')")
+        cursor.execute("INSERT INTO depoimentos (nome, nota, texto) VALUES ('Mariana Silva', 5, 'Ônibus super confortável, recomendo muito!')")
+        cursor.execute("INSERT INTO faqs (pergunta, resposta) VALUES ('O ônibus tem ar-condicionado?', 'Sim! Todos os nossos veículos possuem ar e banheiro.')")
 
     conn.commit()
     conn.close()
 
-
-# Garante que o banco seja criado ao iniciar o app
 inicializar_banco()
 
+def obter_dados_cms():
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    config = cursor.execute("SELECT * FROM configuracoes WHERE id=1").fetchone()
+    deps = cursor.execute("SELECT * FROM depoimentos ORDER BY id DESC").fetchall()
+    faqs = cursor.execute("SELECT * FROM faqs ORDER BY id DESC").fetchall()
+    conn.close()
+    return config, deps, faqs
 
-# --- 2. ROTAS ADMINISTRATIVAS (O DONO) ---
-
+# --- ROTAS ADMINISTRATIVAS ---
 @app.route('/')
 def index():
-    conn = sqlite3.connect('excursoes.db')
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM viagens")
-    viagens = cursor.fetchall()
+    conn = sqlite3.connect(DB_NAME)
+    viagens = conn.cursor().execute("SELECT * FROM viagens").fetchall()
     conn.close()
-    return render_template('index.html', lista=viagens)
-
+    config, deps, faqs = obter_dados_cms()
+    return render_template('index.html', lista=viagens, conf=config, deps=deps, faqs=faqs)
 
 @app.route('/cadastrar', methods=['POST'])
 def cadastrar():
-    destino = request.form.get('destino')
-    data = request.form.get('data')
-    vagas = request.form.get('vagas')
-    preco = request.form.get('preco')
-
-    conn = sqlite3.connect('excursoes.db')
-    cursor = conn.cursor()
-    cursor.execute("INSERT INTO viagens (destino, data, vagas_totais, preco) VALUES (?, ?, ?, ?)",
-                   (destino, data, vagas, preco))
+    destino, data, vagas, preco = request.form.get('destino'), request.form.get('data'), request.form.get('vagas'), request.form.get('preco')
+    imagem_nome = salvar_imagem(request.files.get('imagem'))
+    conn = sqlite3.connect(DB_NAME)
+    conn.cursor().execute("INSERT INTO viagens (destino, data, vagas_totais, preco, imagem) VALUES (?, ?, ?, ?, ?)", (destino, data, vagas, preco, imagem_nome))
     conn.commit()
     conn.close()
     return redirect('/')
 
+@app.route('/editar/<int:id>')
+def editar_viagem(id):
+    conn = sqlite3.connect(DB_NAME)
+    viagem = conn.cursor().execute("SELECT * FROM viagens WHERE id=?", (id,)).fetchone()
+    conn.close()
+    return render_template('editar.html', v=viagem)
 
-# --- 3. ROTAS DE CLIENTE (CADASTRO E LOGIN) ---
+@app.route('/atualizar/<int:id>', methods=['POST'])
+def atualizar_viagem(id):
+    destino, data, vagas, preco = request.form.get('destino'), request.form.get('data'), request.form.get('vagas'), request.form.get('preco')
+    imagem_nome = salvar_imagem(request.files.get('imagem'))
+    conn = sqlite3.connect(DB_NAME)
+    if imagem_nome:
+        conn.cursor().execute("UPDATE viagens SET destino=?, data=?, vagas_totais=?, preco=?, imagem=? WHERE id=?", (destino, data, vagas, preco, imagem_nome, id))
+    else:
+        conn.cursor().execute("UPDATE viagens SET destino=?, data=?, vagas_totais=?, preco=? WHERE id=?", (destino, data, vagas, preco, id))
+    conn.commit()
+    conn.close()
+    return redirect('/')
+
+# --- ROTAS DO CMS ---
+@app.route('/salvar_identidade', methods=['POST'])
+def salvar_identidade():
+    nome_agencia = request.form.get('nome_agencia')
+    b1_link, b2_link = request.form.get('banner1_link'), request.form.get('banner2_link')
+    logo, b1_img, b2_img = salvar_imagem(request.files.get('logo')), salvar_imagem(request.files.get('banner1_img')), salvar_imagem(request.files.get('banner2_img'))
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    cursor.execute('UPDATE configuracoes SET nome_agencia=?, banner1_link=?, banner2_link=? WHERE id=1', (nome_agencia, b1_link, b2_link))
+    if logo: cursor.execute("UPDATE configuracoes SET logo=? WHERE id=1", (logo,))
+    if b1_img: cursor.execute("UPDATE configuracoes SET banner1_img=? WHERE id=1", (b1_img,))
+    if b2_img: cursor.execute("UPDATE configuracoes SET banner2_img=? WHERE id=1", (b2_img,))
+    conn.commit()
+    conn.close()
+    return redirect('/#pane-config-site')
+
+@app.route('/salvar_passo', methods=['POST'])
+def salvar_passo():
+    p1_tit, p1_desc = request.form.get('passo1_tit'), request.form.get('passo1_desc')
+    conn = sqlite3.connect(DB_NAME)
+    conn.cursor().execute('UPDATE configuracoes SET passo1_tit=?, passo1_desc=? WHERE id=1', (p1_tit, p1_desc))
+    conn.commit()
+    conn.close()
+    return redirect('/#pane-config-site')
+
+@app.route('/add_depoimento', methods=['POST'])
+def add_depoimento():
+    nome, nota, texto = request.form.get('nome'), request.form.get('nota'), request.form.get('texto')
+    conn = sqlite3.connect(DB_NAME)
+    conn.cursor().execute("INSERT INTO depoimentos (nome, nota, texto) VALUES (?, ?, ?)", (nome, nota, texto))
+    conn.commit()
+    conn.close()
+    return redirect('/#pane-config-site')
+
+@app.route('/del_depoimento/<int:id>')
+def del_depoimento(id):
+    conn = sqlite3.connect(DB_NAME)
+    conn.cursor().execute("DELETE FROM depoimentos WHERE id=?", (id,))
+    conn.commit()
+    conn.close()
+    return redirect('/#pane-config-site')
+
+@app.route('/add_faq', methods=['POST'])
+def add_faq():
+    pergunta, resposta = request.form.get('pergunta'), request.form.get('resposta')
+    conn = sqlite3.connect(DB_NAME)
+    conn.cursor().execute("INSERT INTO faqs (pergunta, resposta) VALUES (?, ?)", (pergunta, resposta))
+    conn.commit()
+    conn.close()
+    return redirect('/#pane-config-site')
+
+@app.route('/del_faq/<int:id>')
+def del_faq(id):
+    conn = sqlite3.connect(DB_NAME)
+    conn.cursor().execute("DELETE FROM faqs WHERE id=?", (id,))
+    conn.commit()
+    conn.close()
+    return redirect('/#pane-config-site')
+
+# --- ROTAS DO SITE E CLIENTE ---
+@app.route('/site')
+def site_oficial():
+    conn = sqlite3.connect(DB_NAME)
+    viagens = conn.cursor().execute("SELECT * FROM viagens").fetchall()
+    conn.close()
+    config, deps, faqs = obter_dados_cms()
+    return render_template('site.html', lista=viagens, conf=config, deps=deps, faqs=faqs)
 
 @app.route('/cadastro')
-def tela_cadastro():
-    return render_template('cadastro.html')
-
+def tela_cadastro(): return render_template('cadastro.html')
 
 @app.route('/cadastrar_usuario', methods=['POST'])
 def cadastrar_usuario():
-    nome = request.form.get('nome')
-    email = request.form.get('email')
-    senha = request.form.get('senha')
-    cpf = request.form.get('cpf')
-    telefone = request.form.get('telefone')
-
-    conn = sqlite3.connect('excursoes.db')
-    cursor = conn.cursor()
+    nome, email, senha, cpf, telefone = request.form.get('nome'), request.form.get('email'), request.form.get('senha'), request.form.get('cpf'), request.form.get('telefone')
+    conn = sqlite3.connect(DB_NAME)
     try:
-        cursor.execute("INSERT INTO usuarios (nome, email, senha, cpf, telefone) VALUES (?, ?, ?, ?, ?)",
-                       (nome, email, senha, cpf, telefone))
+        conn.cursor().execute("INSERT INTO usuarios (nome, email, senha, cpf, telefone) VALUES (?, ?, ?, ?, ?)", (nome, email, senha, cpf, telefone))
         conn.commit()
     except:
         return "<h1>Erro: Este e-mail já está em uso!</h1><a href='/cadastro'>Voltar</a>"
-    finally:
-        conn.close()
+    finally: conn.close()
     return redirect('/login')
-
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
-    if request.method == 'GET':
-        return render_template('login.html')
-
-    email = request.form.get('email')
-    senha = request.form.get('senha')
-
-    conn = sqlite3.connect('excursoes.db')
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM usuarios WHERE email = ? AND senha = ?", (email, senha))
-    usuario = cursor.fetchone()
+    if request.method == 'GET': return render_template('login.html')
+    email, senha = request.form.get('email'), request.form.get('senha')
+    conn = sqlite3.connect(DB_NAME)
+    usuario = conn.cursor().execute("SELECT * FROM usuarios WHERE email = ? AND senha = ?", (email, senha)).fetchone()
     conn.close()
-
     if usuario:
         session['usuario_id'] = usuario[0]
         session['usuario_nome'] = usuario[1]
@@ -135,22 +202,15 @@ def login():
     else:
         return "<h1>Erro: Login ou senha incorretos!</h1><a href='/login'>Tentar novamente</a>"
 
-
-# --- 4. ÁREA DO CLIENTE (DASHBOARD E COMPRA) ---
-
 @app.route('/dashboard')
 def dashboard():
-    if 'usuario_id' not in session:
-        return redirect('/login')
-
-    conn = sqlite3.connect('excursoes.db')
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM viagens")
-    viagens = cursor.fetchall()
+    if 'usuario_id' not in session: return redirect('/login')
+    conn = sqlite3.connect(DB_NAME)
+    viagens = conn.cursor().execute("SELECT * FROM viagens").fetchall()
     conn.close()
     return render_template('dashboard.html', lista=viagens)
 
-
+# --- INTEGRAÇÃO MERCADO PAGO ---
 @app.route('/comprar/<int:id_viagem>')
 def comprar(id_viagem):
     if 'usuario_id' not in session: return redirect('/login')
@@ -158,22 +218,22 @@ def comprar(id_viagem):
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
     
-    # 1. Busca os dados da excursão no banco
+    # Busca a excursão
     viagem = cursor.execute("SELECT * FROM viagens WHERE id = ?", (id_viagem,)).fetchone()
     
-    # 2. Registra a reserva no seu sistema
+    # Registra a reserva
     cursor.execute("INSERT INTO reservas (id_usuario, id_viagem) VALUES (?, ?)", (session['usuario_id'], id_viagem))
     conn.commit()
     conn.close()
 
-    # 3. Cria a cobrança no Mercado Pago
+    # Cria a cobrança no Mercado Pago
     preference_data = {
         "items": [
             {
-                "title": viagem[1], # Nome do destino
+                "title": f"Excursão: {viagem[1]}",
                 "quantity": 1,
                 "currency_id": "BRL",
-                "unit_price": float(viagem[4]) # Preço dinâmico da viagem
+                "unit_price": float(viagem[4])
             }
         ],
         "back_urls": {
@@ -187,29 +247,26 @@ def comprar(id_viagem):
     preference_response = sdk.preference().create(preference_data)
     preference = preference_response["response"]
     
-    # 4. Redireciona o cliente para a tela de pagamento segura
+    # Redireciona o cliente para a tela de pagamento
     return redirect(preference["init_point"])
 
 # --- ROTAS DE RETORNO DO PAGAMENTO ---
 @app.route('/sucesso')
 def sucesso():
-    return "<h1>Pagamento Aprovado! 🎉</h1><p>Sua vaga está garantida na excursão.</p><br><a href='/dashboard'>Voltar ao Painel</a>"
+    return "<div style='text-align:center; margin-top:100px; font-family:sans-serif;'><h1>Pagamento Aprovado! 🎉</h1><p>Sua vaga está garantida na excursão.</p><br><a href='/dashboard' style='background:#2980b9; color:white; padding:10px 20px; text-decoration:none; border-radius:5px;'>Voltar às minhas viagens</a></div>"
 
 @app.route('/falha')
 def falha():
-    return "<h1>Pagamento Recusado ❌</h1><p>Houve um problema com a sua transação. Tente novamente.</p><br><a href='/dashboard'>Voltar ao Painel</a>"
+    return "<div style='text-align:center; margin-top:100px; font-family:sans-serif;'><h1>Pagamento Recusado ❌</h1><p>Houve um problema com a sua transação. Tente novamente.</p><br><a href='/dashboard' style='background:#e74c3c; color:white; padding:10px 20px; text-decoration:none; border-radius:5px;'>Tentar Novamente</a></div>"
 
 @app.route('/pendente')
 def pendente():
-    return "<h1>Pagamento Pendente ⏳</h1><p>Estamos aguardando a compensação do seu Pix ou Boleto.</p><br><a href='/dashboard'>Voltar ao Painel</a>"
-
+    return "<div style='text-align:center; margin-top:100px; font-family:sans-serif;'><h1>Pagamento Pendente ⏳</h1><p>Estamos aguardando a compensação do seu Pix ou Boleto.</p><br><a href='/dashboard' style='background:#f39c12; color:white; padding:10px 20px; text-decoration:none; border-radius:5px;'>Acompanhar Pedido</a></div>"
 
 @app.route('/logout')
 def logout():
     session.clear()
     return redirect('/login')
 
-
-# --- INICIALIZAÇÃO ---
 if __name__ == '__main__':
     app.run(debug=True)
