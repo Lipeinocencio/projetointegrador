@@ -1,5 +1,9 @@
 from flask import Flask, render_template, request, redirect, session
 import sqlite3
+import mercadopago
+
+# Credencial do Mercado Pago (Pegue o seu "Access Token" no painel de desenvolvedor do MP)
+sdk = mercadopago.SDK("APP_USR-SEU-ACCESS-TOKEN-AQUI")
 
 app = Flask(__name__)
 # Chave de segurança para as sessões de login
