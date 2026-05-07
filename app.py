@@ -210,19 +210,19 @@ def dashboard():
     conn.close()
     return render_template('dashboard.html', lista=viagens)
 
-# --- INTEGRAÇÃO MERCADO PAGO ---
 @app.route('/comprar/<int:id_viagem>')
 def comprar(id_viagem):
-    if 'usuario_id' not in session: return redirect('/login')
+    if 'usuario_id' not in session:
+        return redirect('/login')
     
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
     viagem = cursor.execute("SELECT * FROM viagens WHERE id = ?", (id_viagem,)).fetchone()
-    cursor.execute("INSERT INTO reservas (id_usuario, id_viagem) VALUES (?, ?)", (session['usuario_id'], id_viagem))
-    conn.commit()
     conn.close()
 
-    # Prepara o pacote para o Mercado Pago
+    if not viagem:
+        return "<h1>Viagem não encontrada.</h1><a href='/dashboard'>Voltar</a>"
+
     preference_data = {
         "items": [{
             "title": f"Excursão: {viagem[1]}",
@@ -235,17 +235,40 @@ def comprar(id_viagem):
             "failure": request.host_url + "falha",
             "pending": request.host_url + "pendente"
         },
-        "auto_return": "approved"
+        "auto_return": "approved",
+        "external_reference": f"{session['usuario_id']}_{id_viagem}"
     }
 
-    preference_response = sdk.preference().create(preference_data)
-    
-    # SISTEMA DE RADAR DE ERROS:
-    # Se a chave do Mercado Pago estiver errada, ele mostra o erro real na tela.
-    if "response" not in preference_response or "init_point" not in preference_response["response"]:
-        return f"<h1>O Mercado Pago bloqueou a conexão:</h1><p>{preference_response}</p>"
-    
-    return redirect(preference_response["response"]["init_point"])
+    try:
+        preference_response = sdk.preference().create(preference_data)
+        print("RESPOSTA MERCADO PAGO:", preference_response)  # aparece no terminal
+
+        response_body = preference_response.get("response", {})
+
+        if "init_point" not in response_body:
+            return f"""
+                <h1>Erro ao conectar com Mercado Pago</h1>
+                <pre style='background:#f5f5f5;padding:20px'>{preference_response}</pre>
+                <a href='/dashboard'>Voltar</a>
+            """
+
+        # Só salva a reserva depois de criar a preferência com sucesso
+        conn = sqlite3.connect(DB_NAME)
+        conn.cursor().execute(
+            "INSERT INTO reservas (id_usuario, id_viagem) VALUES (?, ?)",
+            (session['usuario_id'], id_viagem)
+        )
+        conn.commit()
+        conn.close()
+
+        return redirect(response_body["init_point"])
+
+    except Exception as e:
+        return f"""
+            <h1>Exceção ao chamar o Mercado Pago</h1>
+            <pre style='background:#fee;padding:20px'>{str(e)}</pre>
+            <a href='/dashboard'>Voltar</a>
+        """
 
 # --- ROTAS DE RETORNO DO PAGAMENTO ---
 @app.route('/sucesso')
