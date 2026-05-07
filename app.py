@@ -217,25 +217,19 @@ def comprar(id_viagem):
     
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
-    
-    # Busca a excursão
     viagem = cursor.execute("SELECT * FROM viagens WHERE id = ?", (id_viagem,)).fetchone()
-    
-    # Registra a reserva
     cursor.execute("INSERT INTO reservas (id_usuario, id_viagem) VALUES (?, ?)", (session['usuario_id'], id_viagem))
     conn.commit()
     conn.close()
 
-    # Cria a cobrança no Mercado Pago
+    # Prepara o pacote para o Mercado Pago
     preference_data = {
-        "items": [
-            {
-                "title": f"Excursão: {viagem[1]}",
-                "quantity": 1,
-                "currency_id": "BRL",
-                "unit_price": float(viagem[4])
-            }
-        ],
+        "items": [{
+            "title": f"Excursão: {viagem[1]}",
+            "quantity": 1,
+            "currency_id": "BRL",
+            "unit_price": float(viagem[4])
+        }],
         "back_urls": {
             "success": request.host_url + "sucesso",
             "failure": request.host_url + "falha",
@@ -245,10 +239,13 @@ def comprar(id_viagem):
     }
 
     preference_response = sdk.preference().create(preference_data)
-    preference = preference_response["response"]
     
-    # Redireciona o cliente para a tela de pagamento
-    return redirect(preference["init_point"])
+    # SISTEMA DE RADAR DE ERROS:
+    # Se a chave do Mercado Pago estiver errada, ele mostra o erro real na tela.
+    if "response" not in preference_response or "init_point" not in preference_response["response"]:
+        return f"<h1>O Mercado Pago bloqueou a conexão:</h1><p>{preference_response}</p>"
+    
+    return redirect(preference_response["response"]["init_point"])
 
 # --- ROTAS DE RETORNO DO PAGAMENTO ---
 @app.route('/sucesso')
